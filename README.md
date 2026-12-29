@@ -81,7 +81,63 @@ DART 공시를 직접 찾아 회사·기간·기준까지 맞춰 비교해야 �
 
 점선으로 표시한 Ollama는 로컬 모델 연동 구간입니다. `.env`의 `LLM_PROVIDER=ollama`로 ②⑥⑦의 대화 모델을 로컬 모델로 바꿀 수 있습니다.
 
-공통 판정은 사용자와 무관하게 같고, 개인화 설명만 사용자마다 달라집니다.
+공통 판정은 사용자 정보를 입력받지 않고, 개인화 설명만 사용자 정보를 사용하도록 분리했습니다. 재분석 시 LLM 결과가 완전히 동일하다는 보장은 없습니다.
+
+## RAG 근거 검색 한눈에 보기
+
+기존 시스템 아키텍처를 **시연 전 데이터 구축**과 **요청 시 검증**으로 나누어 보면 다음과 같습니다. 파란색은 이채원(@cheiwonlee)의 데이터·벡터 DB·검색 검증 담당 범위이며, 나머지는 팀의 서비스 구현입니다.
+
+```mermaid
+flowchart TD
+    subgraph PRE["시연 전: 공식 근거 구축"]
+        A["DART 공시 · 회사 IR"] --> B["근거 문장 48개 / 기업 5곳"]
+        B --> C["회사 · 기간 · 출처 등 메타데이터"]
+        C --> D["init_db.py<br/>문장 임베딩 및 upsert"]
+        D --> E[("ChromaDB<br/>disclosures · cosine")]
+        E --> T["check_db.py<br/>기대 근거 7건 점검"]
+    end
+    subgraph LIVE["요청 시: 투자 주장 검증"]
+        F["영상 대본 / 투자 주장"] --> G["ClaimService<br/>회사·기간 정규화"]
+        G --> H["EmbeddingService<br/>주장 임베딩"]
+        H --> I["ChromaRagService<br/>회사·기간 필터 + 유사도 검색"]
+        E --> I
+        I --> J["근거 문장 · 원문 URL<br/>회사별 Top 3"]
+        J --> K["VerificationService<br/>근거 대조 및 판정"]
+        G -->|"예측 / 회사 미식별"| K
+        K --> L["PersonalizationService<br/>계좌 위험 설명"]
+        M["가상 사용자 보유 정보"] --> L
+        K --> N["WON MTS 검증 리포트"]
+        L --> N
+    end
+    classDef data fill:#dbeafe,stroke:#2563eb,color:#172554,stroke-width:2px
+    class A,B,C,D,E,T data
+```
+
+### 실제 데이터로 보는 검색 사례
+
+**입력:** “SK하이닉스의 2026년 2분기 매출은 80조 원을 돌파했다.”
+
+| 단계 | 근거 및 처리 |
+|---|---|
+| 회사·기간 | `SK하이닉스` · `2026-Q2` |
+| 검색 후보 | 전체 48문장 → 해당 회사 7문장 → 해당 분기 2문장(`hynix_005`, `hynix_006`) |
+| 기대 근거 | `hynix_005` — 매출 79조 3,187억 원(잠정) · [DART 원문](https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260729800013) |
+| 기대 판정 | `CONTRADICTED` (불일치) — 80조 원에 미치지 않음 |
+
+반대로 “3분기 영업이익 77조 원 확정”은 `hynix_008`(실적 발표 일정)을 찾더라도 시연 영상 게시일 기준 수치 확정 근거가 없으므로 기대 판정은 `INSUFFICIENT_EVIDENCE`입니다. **근거 검색 성공과 주장 사실 확인은 별개**입니다.
+
+### 검색 검증 결과
+
+| 지표 | 기존 확인 기록 (2026-10-27, OpenAI 실임베딩) |
+|---|---|
+| 기대 근거 Top 3 적중 | **7/7** (각 기대 근거 중 하나 이상이 적중; 기대 근거 1순위로 기록) |
+| 다른 회사 문서 혼입 | **0건** |
+| 범위 | 시연 영상 3편·근거 검색 대상 주장 7개; 미래 예측 2개 제외 |
+
+출처: [데이터 검증 기록](data/README.md) · [PR #6](https://github.com/won-attack/won-attack/pull/6). 데이터가 적고 각 테스트의 회사·기간 후보가 1~3건이므로, 이 결과는 전체 공시 검색 품질이나 AI 사실 판정 정확도 100%를 의미하지 않습니다.
+
+- **설계 선택:** 로컬 ChromaDB는 별도 운영 인프라 없이 Python 적재와 Java HTTP 검색을 같은 컬렉션으로 연결하기 적합합니다. 기본 OpenAI `text-embedding-3-small`은 적재·검색 모델 일치와 시연 지연·비용을 고려한 구성입니다. 비교 벤치마크를 수행했다는 의미는 아닙니다.
+- **재현·기여 상세:** [RAG 기술 노트](docs/rag-retrieval.md) — 실제 JSON, 메타데이터 필터, 기대 결과 7건, 예외·실패 경로, 모델 선택 근거, 담당 파일과 PR, 한계 및 개선 방향.
 
 ## 기술 스택
 
@@ -110,6 +166,7 @@ won-attack/
 ├── tests/test_youtube_pipeline.py
 ├── docs/
 │   ├── api/                  # 프론트·백엔드 공통 API 계약 (요청·응답·오류 예시)
+│   ├── rag-retrieval.md      # RAG 설계·검색 검증·기여 범위
 │   └── youtube-pipeline.md   # 영상 전사 안내
 ├── frontend/                 # React + Vite (유튜브·쇼츠·공유 시트·WON MTS 화면)
 ├── backend/
@@ -164,7 +221,7 @@ copy .env.example .env    # macOS: cp .env.example .env → OPENAI_API_KEY 입�
 1. `.env`의 키를 읽고 Python · Node.js · Java 설치 여부를 확인합니다. chromadb·openai가 없으면 `data/requirements.txt`로 설치합니다.
 2. 근거 DB(`data/chroma_db`)가 없거나 `reset`을 붙였을 때만 `init_db.py`로 적재합니다.
 3. ChromaDB 서버를 켭니다 (`:8000`).
-4. `check_db.py --server`로 근거 검색을 점검합니다. **7/7이 아니면 여기서 멈춥니다** — 데이터 문제를 백엔드보다 먼저 잡기 위해서입니다.
+4. `check_db.py --server`로 근거 검색을 점검합니다. 출력이 **7/7이고 다른 회사 문서 섞임이 0건**인지 확인하세요. 현재 스크립트는 명령 자체의 오류에서 중단하며, 적중 실패도 종료 코드로 막으려면 `python data/check_db.py --server --strict`를 별도로 실행합니다.
 5. 백엔드를 켭니다 (`:8080`, `WONCHECK_MODE=live`, 데이터 경로·ChromaDB 주소 자동 지정). 백엔드 폴더는 `backend/won-check-backend/`를 자동으로 찾습니다.
 6. 프론트를 켭니다 (`:5173`, `VITE_USE_MOCK=false`). `node_modules`가 없으면 `npm install`부터 합니다.
 7. 백엔드가 뜨면 브라우저로 `http://localhost:5173`을 엽니다.
@@ -175,7 +232,7 @@ copy .env.example .env    # macOS: cp .env.example .env → OPENAI_API_KEY 입�
 |---|---|
 | "백엔드 코드(gradlew)가 없습니다" | `git pull`로 최신 main을 받았는지. macOS에서 실행 권한이 없으면 `chmod +x backend/won-check-backend/gradlew` |
 | 4단계 점검 실패 | 데이터 쪽 문제 → `reset`을 붙여 다시 적재 |
-| 화면에서 판정이 이상함 | 점검(7/7)은 통과했으니 백엔드 쪽(회사명 추출·검색 필터·대화 모델 설정)을 확인 |
+| 화면에서 판정이 이상함 | 점검 결과가 7/7·혼입 0건이라면 백엔드 쪽(회사명 추출·검색 필터·대화 모델 설정)을 확인 |
 | Ollama로 바꿨더니 분석 실패 | Ollama가 켜져 있는지, `OLLAMA_CHAT_MODEL`이 비어 있지 않은지 |
 | 포트가 이미 사용 중 | `stop-demo.bat`(macOS `./stop-demo.sh`)으로 이전 실행을 끄고 다시 실행 |
 
@@ -220,6 +277,17 @@ cd frontend && npm install && npm run dev      # http://localhost:5173
 
 결과 화면에서 계정을 바꾸면 같은 영상을 다시 분석합니다. 계정은 URL의 `?demo_user=demo_user_01`로도 지정할 수 있습니다.
 
+### 저장소에서 볼 수 있는 시연 영상
+
+아래는 실제 서비스의 입력으로 사용하는 가상 투자 영상 3편의 기존 썸네일과 MP4입니다. MTS 리포트 화면 캡처나 실시간 API 결과는 아닙니다.
+
+| 삼성전자 (S1) | SK하이닉스 (S2) | 현대자동차 (S3) |
+|---|---|---|
+| [![삼성전자 시연 영상 썸네일](video/out/samsung-30s-landscape-v1.png)](video/out/samsung-30s-landscape-v1.mp4) | [![SK하이닉스 시연 영상 썸네일](video/out/hynix-30s-v2.png)](video/out/hynix-30s-v2.mp4) | [![현대자동차 시연 영상 썸네일](video/out/hyundai-30s-landscape-v1.png)](video/out/hyundai-30s-landscape-v1.mp4) |
+| [MP4](video/out/samsung-30s-landscape-v1.mp4) | [MP4](video/out/hynix-30s-v2.mp4) | [MP4](video/out/hyundai-30s-landscape-v1.mp4) |
+
+리포트·공유 화면은 로컬 실행 후 확인할 수 있습니다. [실제 화면 및 GIF 기록 절차](docs/rag-retrieval.md#시연-화면-및-gif-기록)를 참고하세요.
+
 ## 실제 YouTube 영상 전사
 
 루트 `.env`의 `OPENAI_API_KEY`를 사용합니다. 기존 `data/transcripts.json`은 보존하고, 실제 영상 결과는 별도 `data/youtube_transcripts.json`에 저장합니다. 백엔드는 이 파일을 먼저 읽으므로, 전사한 영상은 바로 분석할 수 있습니다.
@@ -245,7 +313,7 @@ python -m unittest discover -s tests -p 'test_youtube_pipeline.py' -v
 | `status` | `SUPPORTED` · `CONTRADICTED` · `INSUFFICIENT_EVIDENCE` · `PREDICTION` |
 | 오류 | 400 `INVALID_VIDEO_URL` · 404 `VIDEO_NOT_SUPPORTED` · 404 `USER_NOT_FOUND` · 500 `ANALYSIS_FAILED` |
 
-근거가 없으면 `sources: []`를 반환하고 근거를 만들어내지 않습니다.
+검색된 근거가 없으면 `sources: []`를 반환합니다. 근거 문서가 있어도 주장 수치를 확인하기 부족하면 `INSUFFICIENT_EVIDENCE`와 실제 검색 출처를 함께 반환할 수 있습니다.
 `analyze_response.json`의 개인화 문구는 형식 예시이며 실제 결과는 대화 모델이 생성합니다.
 백엔드의 적재 API(`POST /api/admin/ingest`)는 기본으로 꺼져 있습니다. 적재는 `data/init_db.py`로 합니다.
 
@@ -264,7 +332,7 @@ python -m unittest discover -s tests -p 'test_youtube_pipeline.py' -v
 
 - 근거는 **공식 출처만** 씁니다: DART 공시(금융감독원 전자공시) 또는 회사 공식 뉴스룸·IR 자료. 언론 보도는 쓰지 않습니다.
 - 모든 핵심 수치는 DART 잠정실적 공시·정기보고서와 대조했습니다. 출처 URL은 `data/disclosures.json`에 문장별로, DART 원문은 `data/raw/dart/`에 있습니다.
-- 삼성전자 2026년 3분기 수치는 **잠정 실적**입니다. 3분기 실적 발표 일정(DART 기업설명회 공시): SK하이닉스 10월 28일 09:00, 현대자동차 10월 29일 14:10, 네이버 11월 12일. 그래서 이 회사들은 2분기까지만 들어 있습니다.
+- 삼성전자 2026년 3분기 수치는 **잠정 실적**입니다. 3분기 실적 발표 일정(DART 기업설명회 공시): SK하이닉스 10월 28일 09:00, 현대자동차 10월 29일 14:10, 네이버 11월 12일. 시연 데이터 스냅샷에는 이 회사들의 실적 수치가 2분기까지만 들어 있습니다. 현재 실적을 뜻하지 않습니다.
 - 시연 영상 3편·채널·사용자는 모두 **시연용 가상 데이터**이며 실제 인물·채널과 무관합니다. 영상 음성은 합성 음성입니다.
 - 공유 화면과 계좌 정보는 웹 시뮬레이션이고, 분석(대화 모델·임베딩·벡터 검색)은 실제로 동작합니다.
 

@@ -35,7 +35,7 @@ chroma run --path data/chroma_db --port 8000
 |---|---|---|
 | `disclosures.json` | 근거 문장 48개 (`id`, `document`, `metadata`) | `init_db.py` → ChromaDB |
 | `companies.json` | 기업 5곳, DART 고유번호, 회사명 별칭 | 백엔드 회사명 정규화 |
-| `financial_facts.json` | 분기·부문별 매출·영업이익 구조화 수치 | 백엔드 수치 계산 |
+| `financial_facts.json` | 분기·부문별 매출·영업이익 구조화 수치 | 데이터 검수용(현재 Java 판정에서 직접 사용하지 않음) |
 | `transcripts.json` | `video_id` → 제목·채널·대본·구간 | 백엔드 대본 조회 |
 | `users.json` | 가상 사용자 5명(우리투자증권 5단계 성향) | 백엔드 개인화 |
 | `expected_results.json` | 영상별 의도한 판정·기대 근거 | 리허설·평가용 (서버에 하드코딩 금지) |
@@ -97,11 +97,11 @@ chroma run --path data/chroma_db --port 8000
 1. 회사명 필터(`company`)는 항상 건다. 주장에 회사가 둘 이상이면 **회사마다 따로 검색**한다(`search_claim()`).
 2. 기간이 확실하면(`2026-Q3`) 기간 필터를 걸고, 결과가 없으면 회사 필터로 다시 찾는다.
 3. 여러 분기를 비교하는 주장(`2026-Q1~Q3`)은 **분기별로 1개씩** 근거를 모은다. 한 번에 Top 3를 찾으면 일부 분기가 빠진다.
-4. 유사도는 판정이 아니다. 수치 비교는 `financial_facts.json`으로 코드에서 계산한다.
+4. 유사도는 판정이 아니다. 현재 Java `VerificationService`는 검색한 문장·기간을 대화 모델에 제공하여 판정한다. `financial_facts.json`은 데이터 검수용이며, 결정론적 수치 비교는 향후 개선 사항이다.
 
 ## 확인 상태
 
-- **실제 임베딩(`text-embedding-3-small`) 확인 완료 (2026-10-27):** `python data/init_db.py --reset` → `python data/check_db.py` → 기대 근거 7/7이 회사별 Top 3에 들어왔고(모두 1순위), 다른 회사 문서 섞임 0건.
+- **실제 임베딩(`text-embedding-3-small`) 확인 완료 (2026-10-27):** `python data/init_db.py --reset` → `python data/check_db.py` → 기대 근거 7/7이 회사별 Top 3에 들어왔고(모두 1순위), 다른 회사 문서 섞임 0건으로 기록되었다([PR #6](https://github.com/won-attack/won-attack/pull/6)). 이는 시연 입력 7건의 검색 적중 결과이며 AI 판정 정확도는 아니다. 구체적인 기대 결과와 평가 한계는 [RAG 기술 노트](../docs/rag-retrieval.md)를 참고한다.
 - CI는 API 키 없이 `--fake`로 적재·필터·평가 경로만 점검합니다.
 
 
